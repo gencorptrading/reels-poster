@@ -114,7 +114,8 @@ def post(item):
 def main():
     qf = os.path.join(QDIR, "queue.json")
     q = json.load(open(qf))
-    pending = [i for i in q["items"] if i.get("status") == "pending"]
+    skip = set(filter(None, os.environ.get("SKIP_FILES", "").split(",")))
+    pending = [i for i in q["items"] if i.get("status") == "pending" and i["file"] not in skip]
     if not pending:
         print("queue empty"); return
     item = pending[0]

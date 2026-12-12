@@ -1,56 +1,59 @@
-# Posts the next queued Trial Reel to @dimitrytrades. The queue and clips stay in the private
+# Posts queued Trial Reels to @dimitrytrades. The queue and clips stay in the private
 # gencorptrading/gencorptools repo (branch reels-queue); this public repo only runs the job,
-# because public repos get unlimited Actions minutes. reels/gate.py paces up to MAX_PER_DAY a day.
+# because public repos get unlimited Actions minutes.
+#
+# GitHub's cron barely fires for this repo, so each run stays alive ~5.5 h (reels/loop.py checks the gate
+# every 5 min and posts when one is due), then starts the next run itself. The concurrency group keeps one
+# run active at a time. The cron line is only a safety net that restarts the chain if it ever stops.
+# To pause posting: Actions > Post trial reel > Disable workflow.
 name: Post trial reel
 on:
   schedule:
-    - cron: "*/20 11-23 * * *"   # checks every 20 min; the gate keeps posts inside 7:00-23:00 ET
-    - cron: "*/20 0-4 * * *"
+    - cron: "17 */2 * * *"
   workflow_dispatch:
     inputs:
       force:
-        description: "post now even if the gate says no (true/false)"
+        description: "post one now even if the gate says no (true/false)"
         default: "false"
 permissions:
   contents: read
-concurrency: post
+  actions: write      # start the next run of this workflow, keep it enabled
+concurrency:
+  group: post
+  cancel-in-progress: false
 env:
   MAX_PER_DAY: "10"
   MIN_GAP_MIN: "45"
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
-      - name: Gate
-        id: gate
-        env:
-          GH_TOKEN: ${{ secrets.GENCORP_PAT }}
-          FORCE: ${{ github.event.inputs.force }}
-        run: python3 reels/gate.py
-      - uses: actions/checkout@v4
-        if: steps.gate.outputs.post == 'true'
-        with:
-          repository: gencorptrading/gencorptools
-          token: ${{ secrets.GENCORP_PAT }}
-          ref: reels-queue
-          path: queue
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*.json
-            /*.md
       - name: Install cloudflared
-        if: steps.gate.outputs.post == 'true'
         run: |
           curl -sSL -o /tmp/cf.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
           sudo dpkg -i /tmp/cf.deb
-      - name: Post next clip
-        if: steps.gate.outputs.post == 'true'
+      - name: Keep this workflow enabled
         env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/post.yml/enable" || true
+      - name: Post through the day
+        env:
+          GH_TOKEN: ${{ secrets.GENCORP_PAT }}
           IG_REELS_TOKEN: ${{ secrets.IG_REELS_TOKEN }}
-        run: python3 reels/post.py
-      - name: Save queue state
-        if: always() && steps.gate.outputs.post == 'true'
-        run: python3 reels/save.py
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          git config --global user.name reels-bot
+          git config --global user.email reels-bot@users.noreply.github.com
+          python3 reels/loop.py
+      - name: Start the next run
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5; do
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/post.yml/dispatches" -f ref=main && exit 0
+            sleep 20
+          done
+          exit 1

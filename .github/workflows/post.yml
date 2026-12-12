@@ -15,6 +15,9 @@ on:
       force:
         description: "post one now even if the gate says no (true/false)"
         default: "false"
+      stop_after_min:
+        description: "minutes this run keeps posting before it starts the next (testing)"
+        default: "300"
 permissions:
   contents: read
   actions: write      # start the next run of this workflow, keep it enabled
@@ -43,6 +46,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GENCORP_PAT }}
           IG_REELS_TOKEN: ${{ secrets.IG_REELS_TOKEN }}
           FORCE: ${{ github.event.inputs.force }}
+          STOP_AFTER_MIN: ${{ github.event.inputs.stop_after_min || '300' }}
         run: |
           git config --global user.name reels-bot
           git config --global user.email reels-bot@users.noreply.github.com

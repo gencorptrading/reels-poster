@@ -14,6 +14,9 @@ API = "https://graph.facebook.com/v21.0"
 IG_USER = os.environ.get("IG_USER_ID", "17841476329222624")   # @dimitrytrades
 TOKEN = os.environ["IG_REELS_TOKEN"]
 QDIR = os.environ.get("QUEUE_DIR", "queue")
+QUEUE_REPO = os.environ.get("QUEUE_REPO", "gencorptrading/gencorptools")
+# exit codes read by loop.py: a hosting outage is not the clip's fault, so it must never mark a clip as bad
+EXIT_HOSTING, EXIT_NOTHING = 3, 4
 
 
 def call(method, url, data=None, headers=None, body=None):
@@ -25,6 +28,29 @@ def call(method, url, data=None, headers=None, body=None):
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         raise SystemExit(f"{method} {url.split('?')[0]} -> {e.code}: {e.read().decode()[:500]}")
+
+
+def github_url(f):
+    """Short-lived direct link (about 5 min to start the download) to this one file in the private queue repo.
+    No third-party host involved. The link's token is masked so it never shows in this public repo's logs."""
+    tok = os.environ.get("GH_TOKEN")
+    if not tok:
+        return None
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{QUEUE_REPO}/contents/{urllib.parse.quote(f)}?ref=reels-queue",
+            headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            url = json.loads(r.read()).get("download_url")
+        if not url:
+            return None
+        print("::add-mask::" + url, flush=True)
+        for v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("token", []):
+            print("::add-mask::" + v, flush=True)
+        return url
+    except Exception as e:
+        print("github link failed:", type(e).__name__)
+        return None
 
 
 def tunnel_url(d, f, attempt):
@@ -68,11 +94,14 @@ def litterbox_url(path):
 
 
 def public_urls(path):
-    """Yield public URLs for the clip, most reliable first."""
+    """Yield URLs Instagram can fetch the clip from, most reliable first."""
     d, f = os.path.split(os.path.abspath(path))
+    u = github_url(f)
+    if u:
+        yield u
     subprocess.Popen([sys.executable, "-m", "http.server", "8765", "--directory", d],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for attempt in range(1, 4):
+    for attempt in range(1, 3):             # Cloudflare answers 429 when asked too often: two tries, loop.py backs off
         u = tunnel_url(d, f, attempt)
         if u:
             yield u
@@ -82,6 +111,7 @@ def public_urls(path):
 
 
 def create_container(item, path):
+    rejected = False
     for url in public_urls(path):
         try:
             c = call("POST", f"{API}/{IG_USER}/media", {
@@ -96,9 +126,12 @@ def create_container(item, path):
             if st.get("status_code") == "FINISHED":
                 return cid
             if st.get("status_code") == "ERROR":
-                print("processing failed via", url.split("/")[2], st); break
+                print("processing failed via", url.split("/")[2], st.get("status_code")); rejected = True; break
             time.sleep(10)
-    raise SystemExit("no public URL worked (tunnel x3 and litterbox)")
+    if rejected:
+        raise SystemExit("Instagram could not process the clip")
+    print("no host could serve the clip (github, tunnel, litterbox)", flush=True)
+    sys.exit(EXIT_HOSTING)
 
 
 def post(item):
@@ -117,7 +150,7 @@ def main():
     skip = set(filter(None, os.environ.get("SKIP_FILES", "").split(",")))
     pending = [i for i in q["items"] if i.get("status") == "pending" and i["file"] not in skip]
     if not pending:
-        print("queue empty"); return
+        print("nothing left to try"); sys.exit(EXIT_NOTHING)
     item = pending[0]
     media_id = post(item)
     item["status"] = "posted"

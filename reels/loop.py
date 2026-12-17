@@ -60,7 +60,7 @@ def post_once(skip):
     cleanup_processes()
     if s.returncode:
         log("save failed")
-    return r.returncode == 0
+    return r.returncode
 
 
 def token_check():
@@ -85,6 +85,7 @@ def main():
     force = os.environ.get("FORCE") == "true"
     fails = {}
     skip = set()
+    outages = 0
     while True:
         elapsed = time.time() - T0
         if elapsed > STOP_AFTER:
@@ -96,8 +97,20 @@ def main():
                     log("dry run: would post now")
                     time.sleep(CHECK_EVERY)
                 else:
-                    ok = post_once(skip)
-                    if not ok:
+                    rc = post_once(skip)
+                    if rc == 0:
+                        outages = 0
+                    elif rc == 3:              # no host could serve the file: wait longer each time, same clip next
+                        outages += 1
+                        wait = min(30, 5 * 2 ** (outages - 1))
+                        log(f"hosting outage #{outages}; trying the same clip again in {wait} min")
+                        print(f"::warning::No host could serve the clip (outage #{outages})", flush=True)
+                        time.sleep(wait * 60)
+                    elif rc == 4:              # every pending clip was skipped: start over instead of spinning
+                        log("every pending clip was skipped; clearing the skip list, next try in 30 min")
+                        skip.clear(); fails.clear()
+                        time.sleep(30 * 60)
+                    else:
                         q = json.load(open(os.path.join(QDIR, "queue.json")))
                         nxt = next((i["file"] for i in q["items"]
                                     if i.get("status") == "pending" and i["file"] not in skip), None)

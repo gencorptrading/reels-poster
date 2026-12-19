@@ -17,6 +17,7 @@ QUEUE_REPO = os.environ.get("QUEUE_REPO", "gencorptrading/gencorptools")
 STOP_AFTER = int(os.environ.get("STOP_AFTER_MIN", "300")) * 60     # no new post attempt after this
 CHECK_EVERY = int(os.environ.get("CHECK_EVERY_MIN", "5")) * 60
 DRY = os.environ.get("DRY_RUN") == "true"
+INSIGHTS_EVERY = float(os.environ.get("INSIGHTS_EVERY_H", "12")) * 3600   # refresh insights + harvest this often
 T0 = time.time()
 
 
@@ -35,14 +36,70 @@ def gate(force=False):
     return "post=true" in open(outf).read()
 
 
-def fresh_queue():
+def fresh_queue(sources=False):
     shutil.rmtree(QDIR, ignore_errors=True)
     url = f"https://x-access-token:{PAT}@github.com/{QUEUE_REPO}.git"
     for cmd in (["git", "clone", "-q", "--filter=blob:none", "--no-checkout", "--depth", "1",
                  "--branch", "reels-queue", url, QDIR],
-                ["git", "-C", QDIR, "sparse-checkout", "set", "--no-cone", "/*.json", "/*.md"],
+                ["git", "-C", QDIR, "sparse-checkout", "set", "--no-cone", "/*.json", "/*.md",
+                 *(["/sources/"] if sources else [])],
                 ["git", "-C", QDIR, "checkout", "-q", "reels-queue"]):
         subprocess.run(cmd, check=True, timeout=600)
+
+
+def insights_due():
+    """True when queue/insights.json is older than INSIGHTS_EVERY (read from the queue repo, nothing printed)."""
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{QUEUE_REPO}/contents/insights.json?ref=reels-queue",
+                                     headers={"Authorization": f"Bearer {PAT}", "Accept": "application/vnd.github.raw+json"})
+        upd = json.loads(urllib.request.urlopen(req, timeout=120).read()).get("updated", "")
+        age = time.time() - datetime.fromisoformat(upd).timestamp()
+        return age > INSIGHTS_EVERY, age / 3600
+    except Exception as e:
+        log("insights age check failed:", type(e).__name__)
+        return True, -1
+
+
+def run_quiet(name, cmd, env, timeout):
+    """Run a private-repo script; this repo is public, so only its last output line is logged."""
+    r = subprocess.run(cmd, env=env, cwd=WS, capture_output=True, text=True, timeout=timeout)
+    lines = [l for l in (r.stdout + r.stderr).strip().splitlines() if "token" not in l.lower()]
+    log(f"{name}: exit {r.returncode}", (lines[-1][:160] if lines else ""))
+    return r.returncode
+
+
+LAST_INSIGHTS_TRY = [0.0]
+
+
+def insights_once():
+    """Nightly insights + harvest, moved here from gencorptools (Dec 19, Dimitry: use the free minutes).
+    The scripts stay in the private repo (main: reels/insights.py, reels/harvest.py) and are fetched at run time."""
+    if time.time() - LAST_INSIGHTS_TRY[0] < 2 * 3600:   # at most one try every 2 h, even if it failed
+        return
+    due, age = insights_due()
+    if not due:
+        return
+    LAST_INSIGHTS_TRY[0] = time.time()
+    log(f"insights are {age:.1f} h old; refreshing insights + harvest")
+    tools = "/tmp/gt"
+    os.makedirs(tools, exist_ok=True)
+    for f in ("reels/insights.py", "reels/harvest.py", "scripts/insights-blob.mjs"):
+        req = urllib.request.Request(f"https://api.github.com/repos/{QUEUE_REPO}/contents/{f}?ref=main",
+                                     headers={"Authorization": f"Bearer {PAT}", "Accept": "application/vnd.github.raw+json"})
+        open(os.path.join(tools, os.path.basename(f)), "wb").write(urllib.request.urlopen(req, timeout=120).read())
+    if os.path.exists("/tmp/last_post.json"):
+        os.remove("/tmp/last_post.json")
+    fresh_queue(sources=True)
+    env = dict(os.environ, QUEUE_DIR=QDIR, FULL="true")
+    run_quiet("insights", [sys.executable, os.path.join(tools, "insights.py")], env, 40 * 60)
+    run_quiet("harvest", [sys.executable, os.path.join(tools, "harvest.py")], env, 30 * 60)
+    if os.environ.get("NETLIFY_AUTH_TOKEN") and os.environ.get("NETLIFY_SITE_ID"):   # owner Scoreboard copy, if set
+        if not os.path.exists(os.path.join(tools, "node_modules", "@netlify", "blobs")):
+            subprocess.run(["npm", "i", "-s", "--no-audit", "--no-fund", "--prefix", tools, "@netlify/blobs"],
+                           capture_output=True, timeout=600)
+        run_quiet("scoreboard", ["node", os.path.join(tools, "insights-blob.mjs"), os.path.join(QDIR, "insights.json")],
+                  env, 300)
+    run_quiet("save", [sys.executable, os.path.join(HERE, "save.py")], env, 15 * 60)
 
 
 def cleanup_processes():
@@ -91,6 +148,10 @@ def main():
         if elapsed > STOP_AFTER:
             log(f"ran {elapsed / 3600:.1f} h; handing over to the next run")
             return
+        try:
+            insights_once()
+        except Exception as e:
+            log("insights error:", type(e).__name__, str(e)[:120].replace(PAT, "***") if PAT else "")
         try:
             if gate(force):
                 if DRY:

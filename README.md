@@ -12,3 +12,8 @@ How Instagram gets the clip: a short-lived direct GitHub link to that one file (
 a temporary Cloudflare tunnel, then litterbox. If no host works, the loop waits 5, 10, 20, then 30 min and tries the
 same clip again. (Dec 15-16: Cloudflare returned 429 and litterbox 500, every clip got marked as failed, and the run
 then spun on an empty list until the next one started.)
+
+Insights + harvest (since Dec 19, moved here from the private repo to stop spending its Actions minutes): every
+12 h the loop pulls the reel numbers into `insights.json` / `insights_report.md` and harvests Dimitry's own reels into
+`sources/` on the queue branch. The scripts stay private and are fetched at run time; only a one-line summary is
+logged. Optional secrets `NETLIFY_AUTH_TOKEN` + `NETLIFY_SITE_ID` also copy the insights to the owner Scoreboard.

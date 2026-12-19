@@ -1,6 +1,6 @@
 """Commit and push queue state to reels-queue without ever losing a post record.
 If the branch moved meanwhile (another run, or a clip batch pushed by Claude), take the remote
-queue.json and re-apply this run's post (from /tmp/last_post.json) on top, keep our insights.json."""
+queue.json and re-apply this run's post (from /tmp/last_post.json) on top, keep our insights.json only on an insights run (FULL)."""
 import json, os, subprocess, sys, time
 
 Q = os.environ.get("QUEUE_DIR", "queue")
@@ -42,12 +42,17 @@ for n in range(6):
     if git("push", "origin", "HEAD:reels-queue", check=False).returncode == 0:
         print("saved"); sys.exit(0)
     time.sleep(3 * (n + 1))
-    ins = open(os.path.join(Q, "insights.json")).read()
+    keep = {f: open(os.path.join(Q, f)).read() for f in ("insights.json", "insights_report.md")
+            if FULL and os.path.exists(os.path.join(Q, f))}
     git("fetch", "origin", "reels-queue")
     git("reset", "--soft", "FETCH_HEAD")          # keep our working files (incl. sources/)
+    # post runs take the remote insights (Dec 16: a retry wrote back a day-old copy); insights runs keep theirs
     git("checkout", "FETCH_HEAD", "--", "queue.json")
+    for f in ([] if FULL else ["insights.json", "insights_report.md"]):
+        git("checkout", "FETCH_HEAD", "--", f, check=False)
     reapply()
-    open(os.path.join(Q, "insights.json"), "w").write(ins)
+    for f, txt in keep.items():
+        open(os.path.join(Q, f), "w").write(txt)
     git("reset", "-q", check=False)
     commit()
 sys.exit("could not save queue state")

@@ -5,6 +5,8 @@
 # GitHub's cron barely fires for this repo, so each run stays alive ~5.5 h (reels/loop.py checks the gate
 # every 5 min and posts when one is due), then starts the next run itself. The concurrency group keeps one
 # run active at a time. The cron line is only a safety net that restarts the chain if it ever stops.
+# Insights + harvest (moved from gencorptools, Dec 19): loop.py refreshes them when insights.json is 12 h+ old,
+# using the private repo's scripts fetched at run time; only their last output line is logged.
 # To pause posting: Actions > Post trial reel > Disable workflow.
 name: Post trial reel
 on:
@@ -45,6 +47,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GENCORP_PAT }}
           IG_REELS_TOKEN: ${{ secrets.IG_REELS_TOKEN }}
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}   # optional: owner Scoreboard copy of the insights
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
           FORCE: ${{ github.event.inputs.force }}
           STOP_AFTER_MIN: ${{ github.event.inputs.stop_after_min || '300' }}
         run: |
